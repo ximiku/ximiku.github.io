@@ -88,11 +88,11 @@ jobs:
           bundler-cache: true
       - name: Test Scholar badges
         run: bundle exec ruby .github/tests/scholar_citations_test.rb
-      - name: Read Scholar profile via SerpApi if configured
+      - name: Read Scholar profile via Scrappa if configured
         id: scholar
         if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         env:
-          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
+          SCRAPPA_API_KEY: ${{ secrets.SCRAPPA_API_KEY }}
         run: ruby .github/scripts/scholar_profile.rb
       - name: Setup Python 🐍
         uses: actions/setup-python@v5

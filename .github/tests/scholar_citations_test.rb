@@ -42,14 +42,16 @@ class ScholarCitationsTest < Minitest::Test
   end
 
   def test_api_accepts_only_matching_paper_counts_and_discards_metadata
-    body = JSON.generate("author" => { "name" => "Example" }, "cited_by" => { "total" => 999 },
+    body = JSON.generate("success" => true, "data" => { "cited_by" => { "total" => 999 },
                          "articles" => [
                            { "citation_id" => "other:paper", "cited_by" => { "value" => 777 } },
                            { "citation_id" => "me:paper", "cited_by" => { "value" => 159, "link" => "ignored" } },
                            { "citation_id" => "me:new", "cited_by" => { "value" => 0 } },
                            { "citation_id" => "me:invalid", "cited_by" => { "value" => -3 } },
                            { "citation_id" => "me:empty" }
-                         ])
+                         ] })
+    assert_empty ScholarProfile.papers(body.sub('"success":true', '"success":false'), "me")
+    assert_empty ScholarProfile.papers('{"success":true,"data":{"articles":null}}', "me")
     records = ScholarProfile.papers(body, "me")
     assert_equal({ "me:paper" => 159, "me:new" => 0 }, records.transform_values { |r| r["citations"] })
     assert_equal %w[citations updated_at], records["me:paper"].keys.sort

@@ -82,7 +82,7 @@ module Jekyll
       # The optional API step only passes validated public counts to Jekyll.
       api = data["api"] ||= read_snapshot(ENV["SCHOLAR_SNAPSHOT"])
       profiles = data["profiles"] ||= {}
-      counts = profiles[user] ||= api.empty? ? fetch_profile(user) : {}
+      counts = api.key?(key) ? {} : (profiles[user] ||= fetch_profile(user))
       if counts.key?(key)
         record = { "citations" => counts[key], "updated_at" => Time.now.utc.iso8601 }
         Jekyll.logger.info("Google Scholar:", "Live #{key} = #{counts[key]}")
@@ -93,7 +93,7 @@ module Jekyll
           Jekyll.logger.warn("Google Scholar:", "No verified count for #{key}")
           return nil
         end
-        source = record.equal?(api[key]) ? "SerpApi" : "Cached"
+        source = record.equal?(api[key]) ? "Scrappa" : "Cached"
         Jekyll.logger.info("Google Scholar:", "#{source} #{key} = #{record['citations']} as of #{record['updated_at']}")
       end
       selected[key] = record
