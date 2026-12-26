@@ -1,5 +1,6 @@
-# Google Scholar 引用徽章会在 Jekyll 构建时尝试实时抓取。
-# 如果 Scholar 暂时不可用或触发反爬，这里作为本地兜底缓存。
+# 首次构建的备用值。之后优先使用最近一次成功发布的 Scholar 记录。
+# 键为作者 ID:论文 ID。时间为实际读取公开作者页的 UTC 时间。
 papers:
-  u5HHmVD_uO8C:
-    citations: 56
+  "1lMSa7AAAAAJ:u5HHmVD_uO8C":
+    citations: 159
+    updated_at: "2026-12-26T05:22:33Z"

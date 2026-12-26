@@ -1,139 +1,112 @@
-require "active_support/all"
-require 'cgi'
-require 'nokogiri'
-require 'open-uri'
+# frozen_string_literal: true
 
-module Helpers
-  extend ActiveSupport::NumberHelper
-end
+require "cgi"
+require "json"
+require "nokogiri"
+require "open-uri"
+require "openssl"
+require "socket"
+require "time"
+require "timeout"
 
 module Jekyll
-  class GoogleScholarCitationsTag < Liquid::Tag
-    CITED_BY_REGEX = /Cited by\s+(\d[\d,]*)/i
+  module ScholarCitations
+    SNAPSHOT = "scholar-citations.json"
+    module_function
 
+    # The author total, a neighbouring publication and an error page are not
+    # evidence for this paper. Only accept an explicit number in its own row.
+    def parse_profile(html, user)
+      Nokogiri::HTML(html).css("tr.gsc_a_tr").each_with_object({}) do |row, counts|
+        href = row.at_css("a.gsc_a_at")&.[]("href").to_s
+        key = CGI.parse(href.partition("?").last)["citation_for_view"].first
+        next unless key&.start_with?("#{user}:")
+
+        text = row.at_css(".gsc_a_ac")&.text.to_s.strip
+        next unless text.match?(/\A(?:\d+|\d{1,3}(?:,\d{3})+)\z/)
+
+        counts[key] = text.delete(",").to_i
+      end
+    end
+
+    def fetch_profile(user, client: URI)
+      url = "https://scholar.google.com/citations?user=#{CGI.escape(user)}&hl=en"
+      html = client.open(url, "User-Agent" => "Jekyll citation badge (+https://github.com/ximiku/ximiku.github.io)",
+                        open_timeout: 8, read_timeout: 10, redirect: false, &:read)
+      parse_profile(html, user)
+    rescue OpenURI::HTTPError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
+      Jekyll.logger.warn("Google Scholar:", "Profile unavailable (#{e.class}: #{e.message})")
+      {}
+    end
+
+    def restore(site)
+      path = site.in_source_dir(".last-published", SNAPSHOT)
+      path = site.in_dest_dir(SNAPSHOT) unless File.file?(path)
+      return {} unless File.file?(path)
+
+      snapshot = JSON.parse(File.read(path))
+      return {} unless snapshot.is_a?(Hash)
+
+      saved = snapshot["papers"]
+      return {} unless saved.is_a?(Hash)
+
+      saved.select do |_, entry|
+        entry.is_a?(Hash) && entry["citations"].is_a?(Integer) && entry["citations"] >= 0 &&
+          entry["updated_at"].to_s.match?(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/)
+      end.transform_values { |entry| entry.slice("citations", "updated_at") }
+    rescue JSON::ParserError => e
+      Jekyll.logger.warn("Google Scholar:", "Invalid snapshot (#{e.class})")
+      {}
+    end
+
+    def lookup(site, user, paper)
+      # Jekyll resets site.data on every build, including in watch mode.
+      data = site.data["citations"] ||= {}
+      selected = data["selected"] ||= {}
+      key = "#{user}:#{paper}"
+      return selected[key]["citations"] if selected.key?(key)
+
+      profiles = data["profiles"] ||= {}
+      counts = profiles[user] ||= fetch_profile(user)
+      if counts.key?(key)
+        record = { "citations" => counts[key], "updated_at" => Time.now.utc.iso8601 }
+        Jekyll.logger.info("Google Scholar:", "Live #{key} = #{counts[key]}")
+      else
+        previous = data["previous"] ||= restore(site)
+        record = [previous[key], data.dig("papers", key)].compact.max_by { |r| r.fetch("updated_at") }
+        unless record
+          Jekyll.logger.warn("Google Scholar:", "No verified count for #{key}")
+          return nil
+        end
+        Jekyll.logger.warn("Google Scholar:", "Cached #{key} = #{record['citations']} as of #{record['updated_at']}")
+      end
+      selected[key] = record
+      record["citations"]
+    end
+  end
+
+  class GoogleScholarCitationsTag < Liquid::Tag
     def initialize(tag_name, params, tokens)
       super
-      splitted = params.split(" ").map(&:strip)
-      @scholar_id = splitted[0]
-      @article_id = splitted[1]
-
-      if @scholar_id.nil? || @scholar_id.empty?
-        puts "Invalid scholar_id provided"
-      end
-
-      if @article_id.nil? || @article_id.empty?
-        puts "Invalid article_id provided"
-      end
+      @user, @paper = params.split
     end
 
     def render(context)
-      article_id = resolve_param(context, @article_id)
-      scholar_id = resolve_param(context, @scholar_id)
-      article_url = google_scholar_article_url(scholar_id, article_id)
+      user = context[@user].to_s.strip
+      paper = context[@paper].to_s.strip
+      return "unavailable" if user.empty? || paper.empty?
 
-      begin
-        citation_count = fetch_citation_count(article_url)
-        puts "Fetched live Google Scholar citation count for #{article_id}: #{citation_count}" unless citation_count.nil?
-
-        if citation_count.nil?
-          citation_count = cached_citation_count(context, scholar_id, article_id)
-          puts "Using cached Google Scholar citation count for #{article_id}" if citation_count
-        end
-
-        if citation_count.nil?
-          citation_count = "N/A"
-        else
-          citation_count = format_citation_count(citation_count)
-        end
-      rescue Exception => e
-        # Handle any errors that may occur during fetching
-        citation_count = cached_citation_count(context, scholar_id, article_id)
-
-        if citation_count.nil?
-          citation_count = "N/A"
-        else
-          citation_count = format_citation_count(citation_count)
-          puts "Using cached Google Scholar citation count for #{article_id}"
-        end
-
-        # Print the error message including the exception class and message
-        puts "Error fetching citation count for #{article_id} in #{article_url}: #{e.class} - #{e.message}"
-      end
-
-      return "#{citation_count}"
+      count = ScholarCitations.lookup(context.registers.fetch(:site), user, paper)
+      count.nil? ? "unavailable" : count.to_s
     end
+  end
 
-    private
+  Hooks.register :site, :post_write do |site|
+    papers = site.data.dig("citations", "selected")
+    next if papers.nil? || papers.empty?
 
-    def resolve_param(context, param)
-      raw_param = param.to_s.strip
-      value = context[raw_param]
-      value = raw_param if value.nil?
-      value.to_s.strip
-    end
-
-    def google_scholar_article_url(scholar_id, article_id)
-      citation_for_view = CGI.escape("#{scholar_id}:#{article_id}")
-      "https://scholar.google.com/citations?view_op=view_citation&hl=en&user=#{CGI.escape(scholar_id)}&citation_for_view=#{citation_for_view}"
-    end
-
-    def fetch_citation_count(article_url)
-      # Sleep for a random amount of time to avoid being blocked
-      sleep(rand(1.5..3.5))
-
-      doc = Nokogiri::HTML(
-        URI.open(
-          article_url,
-          "User-Agent" => "Mozilla/5.0 (compatible; Jekyll citation badge; +https://github.com/ximiku/ximiku.github.io)",
-          open_timeout: 10,
-          read_timeout: 10
-        )
-      )
-
-      metadata = doc.css('meta[name="description"], meta[property="og:description"]').map { |meta| meta["content"].to_s }
-      page_looks_valid = doc.at_css("#gsc_oci_title") || doc.at_css('meta[property="og:title"]') || metadata.any?
-      return nil unless page_looks_valid
-
-      text_candidates = metadata
-      text_candidates << doc.text
-      match = text_candidates.map { |text| text.match(CITED_BY_REGEX) }.compact.first
-
-      match ? match[1].delete(",").to_i : 0
-    end
-
-    def cached_citation_count(context, scholar_id, article_id)
-      site = context.registers[:site]
-      papers = site&.data&.dig("citations", "papers")
-      return nil unless papers
-
-      citation_entry = papers["#{scholar_id}:#{article_id}"] || papers[article_id]
-
-      if citation_entry.nil?
-        papers.each do |paper_key, paper_value|
-          if paper_key.to_s.include?(article_id)
-            citation_entry = paper_value
-            break
-          end
-        end
-      end
-
-      return nil unless citation_entry
-
-      citations = citation_entry["citations"] || citation_entry[:citations]
-      citations.to_s.strip unless citations.nil?
-    end
-
-    def format_citation_count(citation_count)
-      citation_count = citation_count.to_s.strip
-
-      if citation_count.match?(/\A\d[\d,]*\z/)
-        numeric_count = citation_count.delete(",").to_i
-        Helpers.number_to_human(numeric_count, :format => '%n%u', :precision => 2, :units => { :thousand => 'K', :million => 'M', :billion => 'B' })
-      else
-        citation_count
-      end
-    end
+    File.write(site.in_dest_dir(ScholarCitations::SNAPSHOT), JSON.pretty_generate("papers" => papers) + "\n")
   end
 end
 
-Liquid::Template.register_tag('google_scholar_citations', Jekyll::GoogleScholarCitationsTag)
+Liquid::Template.register_tag("google_scholar_citations", Jekyll::GoogleScholarCitationsTag)

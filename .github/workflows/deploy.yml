@@ -9,6 +9,8 @@ on:
       - master
       - main
     paths:
+      - "_plugins/google-scholar-citations.rb"
+      - ".github/tests/scholar_citations_test.rb"
       - "assets/**"
       - "_sass/**"
       - "_scripts/**"
@@ -33,6 +35,8 @@ on:
       - master
       - main
     paths:
+      - "_plugins/google-scholar-citations.rb"
+      - ".github/tests/scholar_citations_test.rb"
       - "assets/**"
       - "_sass/**"
       - "_scripts/**"
@@ -59,16 +63,28 @@ permissions:
 
 jobs:
   deploy:
+    # Read and publish snapshots in order when a push overlaps a daily build.
+    concurrency: deploy-site-${{ github.ref }}
     # 可用镜像列表：https://github.com/actions/runner-images#available-images
     runs-on: ubuntu-latest
     steps:
       - name: Checkout 🛎️
         uses: actions/checkout@v4
+      - name: Restore published Scholar counts
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: .last-published
+          sparse-checkout: /scholar-citations.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Setup Ruby 💎
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
           bundler-cache: true
+      - name: Test Scholar badges
+        run: bundle exec ruby .github/tests/scholar_citations_test.rb
       - name: Setup Python 🐍
         uses: actions/setup-python@v5
         with:
