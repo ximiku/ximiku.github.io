@@ -40,6 +40,13 @@ class ScholarCitationsTest < Minitest::Test
     assert_empty Scholar.parse_profile(row("me:empty", "") + row("me:bad", "1,2"), "me")
   end
 
+  def test_profile_job_handoff
+    input = '{"me:paper":159,"me:other":0,"me:bad":-1,"me:string":"99","other:paper":35}'
+    assert_equal({ "me:paper" => 159, "me:other" => 0 }, Scholar.profile_counts("me", input))
+    assert_empty Scholar.profile_counts("me", "{}")
+    assert_empty Scholar.profile_counts("me", "invalid")
+  end
+
   def test_initial_build_and_invalid_snapshot_use_verified_seed
     Dir.mktmpdir do |root|
       seed = { "me:paper" => { "citations" => 159, "updated_at" => "2025-01-01T00:00:00Z" } }

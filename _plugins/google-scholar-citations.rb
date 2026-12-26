@@ -20,13 +20,26 @@ module Jekyll
       Nokogiri::HTML(html).css("tr.gsc_a_tr").each_with_object({}) do |row, counts|
         href = row.at_css("a.gsc_a_at")&.[]("href").to_s
         key = CGI.parse(href.partition("?").last)["citation_for_view"].first
-        next unless key&.start_with?("#{user}:")
+        next unless key&.match?(/\A#{Regexp.escape(user)}:[\w-]+\z/)
 
         text = row.at_css(".gsc_a_ac")&.text.to_s.strip
         next unless text.match?(/\A(?:\d+|\d{1,3}(?:,\d{3})+)\z/)
 
         counts[key] = text.delete(",").to_i
       end
+    end
+
+    # The hosted build receives counts from the read-only Scholar job.
+    # An empty result means use the snapshot, not a second network request.
+    def profile_counts(user, json = ENV["SCHOLAR_PROFILE_JSON"])
+      return fetch_profile(user) if json.nil?
+
+      counts = JSON.parse(json)
+      return {} unless counts.is_a?(Hash)
+
+      counts.select { |key, n| key.start_with?("#{user}:") && n.is_a?(Integer) && n >= 0 }
+    rescue JSON::ParserError
+      {}
     end
 
     def fetch_profile(user, client: URI)
@@ -67,7 +80,7 @@ module Jekyll
       return selected[key]["citations"] if selected.key?(key)
 
       profiles = data["profiles"] ||= {}
-      counts = profiles[user] ||= fetch_profile(user)
+      counts = profiles[user] ||= profile_counts(user)
       if counts.key?(key)
         record = { "citations" => counts[key], "updated_at" => Time.now.utc.iso8601 }
         Jekyll.logger.info("Google Scholar:", "Live #{key} = #{counts[key]}")

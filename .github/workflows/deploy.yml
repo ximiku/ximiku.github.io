@@ -61,10 +61,43 @@ on:
 permissions:
   contents: write
 
+# Keep a push and a daily build from publishing snapshots out of order.
+concurrency: deploy-site-${{ github.ref }}
+
 jobs:
+  scholar:
+    # Keep the public profile request separate from the Linux publishing job.
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 6
+    continue-on-error: true
+    outputs:
+      counts: ${{ steps.profile.outputs.counts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            _data
+            _plugins
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - name: Read public Scholar profile
+        id: profile
+        run: |
+          bundle exec ruby -rjekyll -r./_plugins/google-scholar-citations - <<'RUBY'
+          user = YAML.safe_load_file("_data/socials.yml").fetch("scholar_userid")
+          counts = Jekyll::ScholarCitations.fetch_profile(user)
+          puts "Google Scholar profile returned #{counts.size} paper counts"
+          File.open(ENV.fetch("GITHUB_OUTPUT"), "a") { |f| f.puts "counts=#{JSON.generate(counts)}" }
+          RUBY
+
   deploy:
-    # Read and publish snapshots in order when a push overlaps a daily build.
-    concurrency: deploy-site-${{ github.ref }}
+    needs: scholar
+    if: ${{ !cancelled() }}
     # 可用镜像列表：https://github.com/actions/runner-images#available-images
     runs-on: ubuntu-latest
     steps:
@@ -97,6 +130,8 @@ jobs:
           propertyPath: "giscus.repo"
           value: ${{ github.repository }}
       - name: Install and Build 🔧
+        env:
+          SCHOLAR_PROFILE_JSON: ${{ needs.scholar.outputs.counts || '{}' }}
         run: |
           sudo apt-get update && sudo apt-get install -y imagemagick
           pip3 install --upgrade nbconvert
