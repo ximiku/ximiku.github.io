@@ -29,19 +29,6 @@ module Jekyll
       end
     end
 
-    # The hosted build receives counts from the read-only Scholar job.
-    # An empty result means use the snapshot, not a second network request.
-    def profile_counts(user, json = ENV["SCHOLAR_PROFILE_JSON"])
-      return fetch_profile(user) if json.nil?
-
-      counts = JSON.parse(json)
-      return {} unless counts.is_a?(Hash)
-
-      counts.select { |key, n| key.start_with?("#{user}:") && n.is_a?(Integer) && n >= 0 }
-    rescue JSON::ParserError
-      {}
-    end
-
     def fetch_profile(user, client: URI)
       url = "https://scholar.google.com/citations?user=#{CGI.escape(user)}&hl=en"
       html = client.open(url, "User-Agent" => "Jekyll citation badge (+https://github.com/ximiku/ximiku.github.io)",
@@ -57,16 +44,29 @@ module Jekyll
       path = site.in_dest_dir(SNAPSHOT) unless File.file?(path)
       return {} unless File.file?(path)
 
-      snapshot = JSON.parse(File.read(path))
+      read_snapshot(File.read(path))
+    end
+
+    def read_snapshot(json)
+      return {} if json.to_s.empty?
+
+      snapshot = JSON.parse(json)
       return {} unless snapshot.is_a?(Hash)
 
       saved = snapshot["papers"]
       return {} unless saved.is_a?(Hash)
 
-      saved.select do |_, entry|
-        entry.is_a?(Hash) && entry["citations"].is_a?(Integer) && entry["citations"] >= 0 &&
-          entry["updated_at"].to_s.match?(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/)
-      end.transform_values { |entry| entry.slice("citations", "updated_at") }
+      saved.each_with_object({}) do |(key, entry), result|
+        next unless entry.is_a?(Hash) && entry["citations"].is_a?(Integer) && entry["citations"] >= 0
+        next unless entry["updated_at"].to_s.match?(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z/)
+
+        checked_at = Time.iso8601(entry["updated_at"])
+        next if checked_at > Time.now.utc + 300
+
+        result[key] = entry.slice("citations", "updated_at")
+      rescue ArgumentError
+        next
+      end
     rescue JSON::ParserError => e
       Jekyll.logger.warn("Google Scholar:", "Invalid snapshot (#{e.class})")
       {}
@@ -79,19 +79,22 @@ module Jekyll
       key = "#{user}:#{paper}"
       return selected[key]["citations"] if selected.key?(key)
 
+      # The optional API step only passes validated public counts to Jekyll.
+      api = data["api"] ||= read_snapshot(ENV["SCHOLAR_SNAPSHOT"])
       profiles = data["profiles"] ||= {}
-      counts = profiles[user] ||= profile_counts(user)
+      counts = profiles[user] ||= api.empty? ? fetch_profile(user) : {}
       if counts.key?(key)
         record = { "citations" => counts[key], "updated_at" => Time.now.utc.iso8601 }
         Jekyll.logger.info("Google Scholar:", "Live #{key} = #{counts[key]}")
       else
         previous = data["previous"] ||= restore(site)
-        record = [previous[key], data.dig("papers", key)].compact.max_by { |r| r.fetch("updated_at") }
+        record = [previous[key], data.dig("papers", key), api[key]].compact.max_by { |r| r.fetch("updated_at") }
         unless record
           Jekyll.logger.warn("Google Scholar:", "No verified count for #{key}")
           return nil
         end
-        Jekyll.logger.warn("Google Scholar:", "Cached #{key} = #{record['citations']} as of #{record['updated_at']}")
+        source = record.equal?(api[key]) ? "SerpApi" : "Cached"
+        Jekyll.logger.info("Google Scholar:", "#{source} #{key} = #{record['citations']} as of #{record['updated_at']}")
       end
       selected[key] = record
       record["citations"]

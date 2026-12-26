@@ -4,6 +4,7 @@ require "jekyll"
 require "minitest/autorun"
 require "tmpdir"
 require_relative "../../_plugins/google-scholar-citations"
+require_relative "../scripts/scholar_profile"
 
 # Keep simulated HTTP failures out of the real deployment diagnostics.
 Jekyll.logger.log_level = :error
@@ -40,11 +41,47 @@ class ScholarCitationsTest < Minitest::Test
     assert_empty Scholar.parse_profile(row("me:empty", "") + row("me:bad", "1,2"), "me")
   end
 
-  def test_profile_job_handoff
-    input = '{"me:paper":159,"me:other":0,"me:bad":-1,"me:string":"99","other:paper":35}'
-    assert_equal({ "me:paper" => 159, "me:other" => 0 }, Scholar.profile_counts("me", input))
-    assert_empty Scholar.profile_counts("me", "{}")
-    assert_empty Scholar.profile_counts("me", "invalid")
+  def test_api_accepts_only_matching_paper_counts_and_discards_metadata
+    body = JSON.generate("author" => { "name" => "Example" }, "cited_by" => { "total" => 999 },
+                         "articles" => [
+                           { "citation_id" => "other:paper", "cited_by" => { "value" => 777 } },
+                           { "citation_id" => "me:paper", "cited_by" => { "value" => 159, "link" => "ignored" } },
+                           { "citation_id" => "me:new", "cited_by" => { "value" => 0 } },
+                           { "citation_id" => "me:invalid", "cited_by" => { "value" => -3 } },
+                           { "citation_id" => "me:empty" }
+                         ])
+    records = ScholarProfile.papers(body, "me")
+    assert_equal({ "me:paper" => 159, "me:new" => 0 }, records.transform_values { |r| r["citations"] })
+    assert_equal %w[citations updated_at], records["me:paper"].keys.sort
+    assert_empty ScholarProfile.papers('{"error":"quota"}', "me")
+    assert_empty ScholarProfile.papers('{"articles":null}', "me")
+    previous = ENV["SCHOLAR_SNAPSHOT"]
+    begin
+      ENV["SCHOLAR_SNAPSHOT"] = JSON.generate("papers" => records)
+      Dir.mktmpdir do |root|
+        site = Site.new({}, root)
+        assert_equal "159", render(site)
+        assert_equal "0", render(site, "new")
+      end
+    ensure
+      ENV["SCHOLAR_SNAPSHOT"] = previous
+    end
+  end
+
+  def test_sync_preserves_observation_time_and_rejects_an_older_replay
+    Dir.mktmpdir do |root|
+      newer = { "citations" => 159, "updated_at" => "2025-01-02T00:00:00Z" }
+      older = { "citations" => 55, "updated_at" => "2025-01-01T00:00:00Z" }
+      snapshot = JSON.generate("papers" => { "me:paper" => newer, "me:bad" => newer.merge("citations" => "NaN") })
+      submitted = Scholar.read_snapshot(snapshot)
+      assert_equal({ "me:paper" => newer }, submitted)
+      site = Site.new({ "citations" => { "api" => submitted } }, root)
+      assert_equal "159", render(site)
+      Jekyll::Hooks.trigger(:site, :post_write, site)
+      assert_equal submitted, Scholar.restore(site)
+      replay = Site.new({ "citations" => { "api" => { "me:paper" => older } } }, root)
+      assert_equal "159", render(replay)
+    end
   end
 
   def test_initial_build_and_invalid_snapshot_use_verified_seed

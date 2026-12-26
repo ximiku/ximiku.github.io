@@ -10,6 +10,7 @@ on:
       - main
     paths:
       - "_plugins/google-scholar-citations.rb"
+      - ".github/scripts/scholar_profile.rb"
       - ".github/tests/scholar_citations_test.rb"
       - "assets/**"
       - "_sass/**"
@@ -36,6 +37,7 @@ on:
       - main
     paths:
       - "_plugins/google-scholar-citations.rb"
+      - ".github/scripts/scholar_profile.rb"
       - ".github/tests/scholar_citations_test.rb"
       - "assets/**"
       - "_sass/**"
@@ -65,39 +67,7 @@ permissions:
 concurrency: deploy-site-${{ github.ref }}
 
 jobs:
-  scholar:
-    # Keep the public profile request separate from the Linux publishing job.
-    runs-on: macos-15
-    permissions:
-      contents: read
-    timeout-minutes: 6
-    continue-on-error: true
-    outputs:
-      counts: ${{ steps.profile.outputs.counts }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            _data
-            _plugins
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-      - name: Read public Scholar profile
-        id: profile
-        run: |
-          bundle exec ruby -rjekyll -r./_plugins/google-scholar-citations - <<'RUBY'
-          user = YAML.safe_load_file("_data/socials.yml").fetch("scholar_userid")
-          counts = Jekyll::ScholarCitations.fetch_profile(user)
-          puts "Google Scholar profile returned #{counts.size} paper counts"
-          File.open(ENV.fetch("GITHUB_OUTPUT"), "a") { |f| f.puts "counts=#{JSON.generate(counts)}" }
-          RUBY
-
   deploy:
-    needs: scholar
-    if: ${{ !cancelled() }}
     # 可用镜像列表：https://github.com/actions/runner-images#available-images
     runs-on: ubuntu-latest
     steps:
@@ -118,6 +88,12 @@ jobs:
           bundler-cache: true
       - name: Test Scholar badges
         run: bundle exec ruby .github/tests/scholar_citations_test.rb
+      - name: Read Scholar profile via SerpApi if configured
+        id: scholar
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        env:
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
+        run: ruby .github/scripts/scholar_profile.rb
       - name: Setup Python 🐍
         uses: actions/setup-python@v5
         with:
@@ -131,7 +107,7 @@ jobs:
           value: ${{ github.repository }}
       - name: Install and Build 🔧
         env:
-          SCHOLAR_PROFILE_JSON: ${{ needs.scholar.outputs.counts || '{}' }}
+          SCHOLAR_SNAPSHOT: ${{ steps.scholar.outputs.snapshot }}
         run: |
           sudo apt-get update && sudo apt-get install -y imagemagick
           pip3 install --upgrade nbconvert
